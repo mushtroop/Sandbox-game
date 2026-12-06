@@ -311,11 +311,47 @@ const MONKEY = {
   spawn: [0, -8],      // x, z start position
 };
 
-function buildMonkey(furColor = 0x6b4423, skinColor = 0xd9b38c) {
+const GORILLA_HEAD_Y = 1.02;   // height of the head's center (model units)
+
+// Draws the classic round gorilla face (mask outline, eyes, nostrils, smile) onto a canvas
+function makeFaceTexture(maskColor) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.lineJoin = g.lineCap = 'round';
+  g.beginPath();                                   // mask: rounded shape with a notch on top
+  g.moveTo(128, 70);
+  g.bezierCurveTo(100, 30, 30, 50, 34, 120);
+  g.bezierCurveTo(36, 190, 80, 235, 128, 235);
+  g.bezierCurveTo(176, 235, 220, 190, 222, 120);
+  g.bezierCurveTo(226, 50, 156, 30, 128, 70);
+  g.closePath();
+  g.fillStyle = '#' + new THREE.Color(maskColor).getHexString();
+  g.fill();
+  g.lineWidth = 9; g.strokeStyle = '#1b1b1b'; g.stroke();
+  for (const x of [92, 164]) {                     // eyes
+    g.beginPath(); g.ellipse(x, 118, 20, 15, 0, 0, Math.PI * 2);
+    g.fillStyle = '#ffffff'; g.fill(); g.lineWidth = 4; g.stroke();
+    g.beginPath(); g.arc(x + 2, 120, 8, 0, Math.PI * 2);
+    g.fillStyle = '#111111'; g.fill();
+  }
+  g.fillStyle = '#222222';                         // nostrils
+  for (const x of [116, 140]) { g.beginPath(); g.ellipse(x, 160, 5, 4, 0, 0, Math.PI * 2); g.fill(); }
+  g.lineWidth = 7; g.strokeStyle = '#222222';      // smile
+  g.beginPath(); g.moveTo(84, 188); g.quadraticCurveTo(128, 222, 172, 188); g.stroke();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+// Gorilla-Tag-style monkey: round head with a face mask, broad egg-shaped body, long arms, no legs.
+// Everything is drawn in code, so there are no model or image files.
+function buildMonkey(furColor = 0x6b4423, maskColor = 0xd9b38c) {
   const fur = new THREE.MeshLambertMaterial({ color: furColor });
-  const skin = new THREE.MeshLambertMaterial({ color: skinColor });
-  const dark = new THREE.MeshLambertMaterial({ color: 0x111111 });
-  const white = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const chestMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(furColor).multiplyScalar(0.8) });
+  const earMat = new THREE.MeshLambertMaterial({ color: maskColor });
+  const faceMat = new THREE.MeshLambertMaterial({ map: makeFaceTexture(maskColor), transparent: true });
   const part = (geo, mat, x, y, z, parent) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
@@ -323,56 +359,42 @@ function buildMonkey(furColor = 0x6b4423, skinColor = 0xd9b38c) {
     return m;
   };
 
-  const group = new THREE.Group(); // the monkey faces +Z
+  const group = new THREE.Group(); // faces +Z
 
-  // torso + belly
-  part(new THREE.CapsuleGeometry(0.2, 0.3, 6, 16), fur, 0, 0.7, 0, group);
-  const belly = part(new THREE.SphereGeometry(0.15, 16, 12), skin, 0, 0.66, 0.14, group);
-  belly.scale.set(1, 1.3, 0.6);
+  // body: broad chest on top of a rounder belly, with a darker chest patch
+  part(new THREE.SphereGeometry(0.3, 24, 16), fur, 0, 0.64, 0, group).scale.set(1.05, 1.1, 0.8);
+  part(new THREE.SphereGeometry(0.25, 20, 14), fur, 0, 0.38, 0.02, group).scale.set(1, 1, 0.85);
+  part(new THREE.SphereGeometry(0.2, 16, 12), chestMat, 0, 0.68, 0.2, group).scale.set(1.1, 0.9, 0.4);
 
-  // head (separate pivot so it can look at you)
+  // head (its own pivot so it can look at you)
   const head = new THREE.Group();
-  head.position.set(0, 1.18, 0);
+  head.position.set(0, GORILLA_HEAD_Y, 0.02);
   head.rotation.order = 'YXZ';
   group.add(head);
-  part(new THREE.SphereGeometry(0.18, 20, 16), fur, 0, 0, 0, head);
-  const face = part(new THREE.SphereGeometry(0.13, 16, 12), skin, 0, -0.01, 0.1, head);
-  face.scale.set(1.1, 1, 0.7);
-  part(new THREE.SphereGeometry(0.075, 16, 12), skin, 0, -0.06, 0.15, head); // muzzle
+  const skull = new THREE.Group();
+  skull.scale.set(1.05, 0.95, 0.95);
+  head.add(skull);
+  part(new THREE.SphereGeometry(0.2, 24, 18), fur, 0, 0, 0, skull);
+  part(new THREE.SphereGeometry(0.206, 24, 16, Math.PI / 2 - 0.85, 1.7, Math.PI / 2 - 0.8, 1.6), faceMat, 0, 0, 0, skull);
   for (const s of [-1, 1]) {
-    part(new THREE.SphereGeometry(0.04, 12, 10), white, s * 0.06, 0.04, 0.17, head);  // eyes
-    part(new THREE.SphereGeometry(0.022, 10, 8), dark, s * 0.06, 0.04, 0.205, head);  // pupils
-    part(new THREE.SphereGeometry(0.07, 12, 10), fur, s * 0.19, 0.02, 0, head);      // ears
-    part(new THREE.SphereGeometry(0.045, 12, 10), skin, s * 0.19, 0.02, 0.03, head); // inner ears
+    part(new THREE.SphereGeometry(0.06, 12, 10), fur, s * 0.215, 0, -0.01, head);        // ears
+    part(new THREE.SphereGeometry(0.035, 10, 8), earMat, s * 0.248, 0, 0.005, head);     // inner ears
   }
 
-  // arms and legs hang from pivots at the shoulders / hips so they can swing
+  // long arms: shoulder ball, arm, big round hand
   const makeArm = (s) => {
     const p = new THREE.Group();
-    p.position.set(s * 0.27, 0.95, 0);
+    p.position.set(s * 0.36, 0.82, 0);
     group.add(p);
-    part(new THREE.CapsuleGeometry(0.055, 0.4, 4, 10), fur, 0, -0.26, 0, p);
-    part(new THREE.SphereGeometry(0.07, 12, 10), skin, 0, -0.54, 0, p);
+    part(new THREE.SphereGeometry(0.13, 14, 12), fur, 0, 0, 0, p);
+    part(new THREE.CapsuleGeometry(0.07, 0.4, 4, 10), fur, 0, -0.3, 0, p);
+    part(new THREE.SphereGeometry(0.11, 14, 12), fur, 0, -0.62, 0, p);
     return p;
   };
-  const makeLeg = (s) => {
-    const p = new THREE.Group();
-    p.position.set(s * 0.12, 0.4, 0);
-    group.add(p);
-    part(new THREE.CapsuleGeometry(0.075, 0.22, 4, 10), fur, 0, -0.2, 0, p);
-    const foot = part(new THREE.SphereGeometry(0.08, 12, 10), skin, 0, -0.35, 0.04, p);
-    foot.scale.set(1, 0.6, 1.4);
-    return p;
-  };
-
-  // tail
-  const tail = new THREE.Group();
-  tail.position.set(0, 0.45, -0.18);
-  group.add(tail);
-  part(new THREE.CapsuleGeometry(0.03, 0.5, 4, 8), fur, 0, 0.28, 0, tail);
 
   group.scale.setScalar(MONKEY.scale);
-  return { group, head, tail, armL: makeArm(-1), armR: makeArm(1), legL: makeLeg(-1), legR: makeLeg(1) };
+  // no legs or tail on these monkeys; empty stand-ins keep the animation code simple
+  return { group, head, tail: new THREE.Group(), armL: makeArm(-1), armR: makeArm(1), legL: new THREE.Group(), legR: new THREE.Group() };
 }
 
 const monkey = Object.assign(buildMonkey(), {
@@ -486,7 +508,7 @@ function updateMonkey(dt) {
 /* ------------------------------------------------------------------ */
 const PLAYER = {
   furColor: 0x3b6fb6,   // body color
-  skinColor: 0xe0c9a6,  // belly / hands color
+  skinColor: 0xe0c9a6,  // face mask / ears color
   setBack: 0.12,        // how far behind your head the body sits (m)
 };
 const playerBody = buildMonkey(PLAYER.furColor, PLAYER.skinColor);
@@ -499,7 +521,7 @@ const _fw = new THREE.Vector3();
 const _hl = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _down = new THREE.Vector3(0, -1, 0);
-const ARM_REST = 0.54;                    // length of an unstretched arm (model units)
+const ARM_REST = 0.62;                    // length of an unstretched arm (model units)
 
 function aimArm(arm, target) {
   if (!target) { arm.quaternion.identity(); arm.scale.set(1, 1, 1); return; }
@@ -517,7 +539,7 @@ function updatePlayerBody() {
   if (Math.hypot(_fw.x, _fw.z) > 0.2) g.rotation.y = Math.atan2(_fw.x, _fw.z);
   g.position.set(
     _hp.x - Math.sin(g.rotation.y) * PLAYER.setBack,
-    _hp.y - 1.18 * MONKEY.scale,          // head pivot lines up with your eyes
+    _hp.y - GORILLA_HEAD_Y * MONKEY.scale,          // head pivot lines up with your eyes
     _hp.z - Math.cos(g.rotation.y) * PLAYER.setBack
   );
   g.updateMatrixWorld(true);
