@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { IMAGES } from './images.js';
+import { MODEL_FILES } from './models.js';
 
 /* ------------------------------------------------------------------ */
 /*  Tuning - tweak these to change how the movement feels              */
@@ -474,6 +477,126 @@ function updateMonkey(dt) {
   const hk = 1 - Math.exp(-dt * 10);
   m.head.rotation.y += (ty - m.head.rotation.y) * hk;
   m.head.rotation.x += (tp - m.head.rotation.x) * hk;
+
+  animateMonkeyModel(dt, sw, idle, t);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Custom FBX models (monkey NPC + your player body)                  */
+/*  Pack credit: Gray!?, Tomzap27, Klombogt                            */
+/* ------------------------------------------------------------------ */
+const MODELS = {
+  npc: 'simon_spooky_brother.fbx',      // swap for simon_plus_blud.fbx / simon_special_brother.fbx
+  player: 'simon_plus_blud.fbx',
+  npcHeight: 1.3,                       // metres
+  playerHeight: 1.3,
+  eyeDrop: 0.15,                        // how far the top of your body sits below your eyes
+  upright: -Math.PI / 2,                // models export lying down; this stands them up (try 0 or Math.PI/2 if wrong)
+  faceYaw: Math.PI,                     // set to 0 if the model walks backwards
+  swingAxis: new THREE.Vector3(1, 0, 0),// arm swing axis; try (0,0,1) if the arms swing sideways
+  swingAmount: 0.6,                     // radians
+};
+
+// The FBX files point at textures on the author's PC; serve them from images.js instead
+const fbxManager = new THREE.LoadingManager();
+fbxManager.setURLModifier((url) => {
+  if (/\.(png|jpe?g)$/i.test(url)) {
+    const name = decodeURIComponent(url).split(/[\\/]/).pop().replace(/ /g, '_');
+    return IMAGES[name] || url;
+  }
+  return url;
+});
+const fbxLoader = new FBXLoader(fbxManager);
+
+// Models live in models.js as base64 text; decode and parse them (no file downloads needed)
+function loadFbx(file, onLoad, _progress, onError) {
+  try {
+    const b64 = MODEL_FILES[file];
+    if (!b64) throw new Error('No model named ' + file + ' in models.js');
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    onLoad(fbxLoader.parse(bytes.buffer, ''));
+  } catch (err) {
+    onError(err);
+  }
+}
+
+const furTex = new THREE.TextureLoader().load(IMAGES['fur.png']);
+furTex.colorSpace = THREE.SRGBColorSpace;
+for (const h of hands) { h.mesh.material.map = furTex; h.mesh.material.needsUpdate = true; } // furry hands
+
+const findBone = (obj, name) => {
+  const key = name.replace(/[._\s]/g, '');
+  let found = null;
+  obj.traverse((o) => { if (o.isBone && o.name.replace(/[._\s]/g, '') === key) found = o; });
+  return found;
+};
+
+// Loads a model, stands it up, scales it to `height`, and puts its feet at y = 0 (centered on x/z)
+function loadModel(file, height, done) {
+  loadFbx(file, (obj) => {
+    obj.traverse((o) => {
+      if (!o.isMesh) return;
+      o.frustumCulled = false;
+      for (const mat of [].concat(o.material)) if (mat.map) mat.map.colorSpace = THREE.SRGBColorSpace;
+    });
+    const tilt = new THREE.Group(); tilt.rotation.x = MODELS.upright; tilt.add(obj);
+    const face = new THREE.Group(); face.rotation.y = MODELS.faceYaw; face.add(tilt);
+    const holder = new THREE.Group(); holder.add(face);
+
+    holder.updateMatrixWorld(true);
+    const size = new THREE.Box3().setFromObject(holder).getSize(new THREE.Vector3());
+    face.scale.setScalar(height / size.y);
+    holder.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(holder);
+    const c = box.getCenter(new THREE.Vector3());
+    face.position.set(-c.x, -box.min.y, -c.z);
+
+    // the pack ships one short pose animation; play it so the arms aren't left in a T-pose
+    const mixer = obj.animations.length ? new THREE.AnimationMixer(obj) : null;
+    if (mixer) mixer.clipAction(obj.animations[0]).play();
+    done({ holder, obj, mixer });
+  }, undefined, (err) => console.warn('Could not load ' + file, err));
+}
+
+/* --- monkey NPC uses the model (the shape-built monkey stays as a fallback if loading fails) --- */
+const _q = new THREE.Quaternion();
+loadModel(MODELS.npc, MODELS.npcHeight, (m) => {
+  monkey.group.children.forEach((c) => { c.visible = false; });
+  monkey.group.scale.setScalar(1);
+  monkey.group.add(m.holder);
+  m.arms = [['Bone.004.L', 1], ['Bone.004.R', -1]].map(([n, sign]) => {
+    const b = findBone(m.obj, n);
+    return b && { b, sign, base: b.quaternion.clone() };
+  }).filter(Boolean);
+  monkey.model = m;
+});
+
+function animateMonkeyModel(dt, sw, idle, t) {
+  const m = monkey.model;
+  if (!m) return;
+  if (m.mixer) m.mixer.update(dt);
+  const ang = sw * MODELS.swingAmount + Math.sin(t * 1.5) * 0.04 * idle;
+  for (const a of m.arms) {
+    if (!m.mixer) a.b.quaternion.copy(a.base);   // no clip: start from the rest pose each frame
+    a.b.quaternion.multiply(_q.setFromAxisAngle(MODELS.swingAxis, ang * a.sign));
+  }
+  m.holder.rotation.x = 0.1 * monkey.walkBlend;  // lean forward while walking
+}
+
+/* --- your player body: follows your head and turns where you look --- */
+const player = { model: null };
+loadModel(MODELS.player, MODELS.playerHeight, (m) => { scene.add(m.holder); player.model = m; });
+const _hp = new THREE.Vector3();
+const _fw = new THREE.Vector3();
+
+function updatePlayerBody(dt) {
+  const m = player.model;
+  if (!m) return;
+  camera.getWorldPosition(_hp);
+  camera.getWorldDirection(_fw);
+  if (Math.hypot(_fw.x, _fw.z) > 0.2) m.holder.rotation.y = Math.atan2(_fw.x, _fw.z);
+  m.holder.position.set(_hp.x, _hp.y - MODELS.eyeDrop - MODELS.playerHeight, _hp.z);
+  if (m.mixer) m.mixer.update(dt);
 }
 
 const clock = new THREE.Clock();
@@ -484,6 +607,7 @@ renderer.setAnimationLoop(() => {
     updateLocomotion(dt);
   }
   updateMonkey(dt);
+  updatePlayerBody(dt);
   renderer.render(scene, camera);
 });
 
